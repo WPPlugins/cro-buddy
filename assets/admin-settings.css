@@ -1,0 +1,45 @@
+/* Native WordPress controls in a WooCommerce workspace layout. */
+.crobuddy-admin-workspace {
+	--crobuddy-admin-surface: var(--wpds-color-background-surface-neutral, #f0f0f1);
+	--crobuddy-admin-card: var(--wpds-color-background-surface, #fff);
+	--crobuddy-admin-border: var(--wpds-color-stroke-surface-neutral, #dcdcde);
+	--crobuddy-admin-gap: var(--wpds-dimension-gap-lg, 24px);
+	--crobuddy-admin-padding: var(--wpds-dimension-padding-lg, 24px);
+	max-width: 1380px;
+}
+.crobuddy-workspace-header { padding: 16px 0 20px; border-bottom: 1px solid var(--crobuddy-admin-border); }
+.crobuddy-workspace-header h1 { font-weight: 500; }
+.crobuddy-workspace-header p { margin-bottom: 0; }
+.crobuddy-workspace-layout { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: var(--crobuddy-admin-gap); margin-top: 24px; }
+.crobuddy-workspace-nav { display: flex; flex-direction: column; align-self: start; gap: 4px; }
+.crobuddy-workspace-nav a { padding: 12px 16px; text-decoration: none; color: #1e1e1e; border-left: 3px solid transparent; }
+.crobuddy-workspace-nav a[aria-current="page"] { color: var(--wp-admin-theme-color, #2271b1); background: var(--crobuddy-admin-card); border-left-color: var(--wp-admin-theme-color, #2271b1); font-weight: 600; }
+.crobuddy-workspace-main { min-width: 0; max-width: var(--wpds-dimension-surface-width-xl, 1100px); }
+.crobuddy-section-title { margin: 0 0 20px; font-size: 22px; font-weight: 500; }
+.crobuddy-settings-card { background: var(--crobuddy-admin-card); border: 1px solid var(--crobuddy-admin-border); padding: var(--crobuddy-admin-padding); border-radius: 4px; margin-bottom: var(--crobuddy-admin-gap); }
+.crobuddy-settings-card > h2, .crobuddy-settings-card > h3 { margin-top: 0; }
+.crobuddy-setup-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 0; border-top: 1px solid var(--crobuddy-admin-border); }
+.crobuddy-editor-layout.crobuddy-has-preview { display: grid; grid-template-columns: minmax(0, 1fr) 230px; gap: var(--crobuddy-admin-gap); }
+.crobuddy-offer-preview { align-self: start; }
+.crobuddy-offer-preview img { width: 100%; height: auto; border-radius: 3px; }
+.crobuddy-admin-workspace .form-table { margin-top: 0; }
+.crobuddy-admin-workspace .form-table th, .crobuddy-admin-workspace .form-table td { display: block; width: auto; padding: 10px 0; }
+.crobuddy-admin-workspace .form-table th { padding-top: 20px; padding-bottom: 0; }
+.crobuddy-admin-workspace .form-table td p { margin-top: 8px; }
+.crobuddy-admin-workspace input.regular-text, .crobuddy-admin-workspace input.large-text, .crobuddy-admin-workspace textarea, .crobuddy-admin-workspace .select2-container { width: 100% !important; max-width: 100%; }
+.crobuddy-admin-workspace input[type="number"] { max-width: 150px; }
+.crobuddy-admin-workspace .notice.inline { margin: 12px 0; }
+.crobuddy-admin-workspace .crobuddy-save-status { min-height: 20px; }
+.crobuddy-admin-workspace .widefat td, .crobuddy-admin-workspace .widefat th { overflow-wrap: anywhere; }
+@media (max-width: 1100px) { .crobuddy-editor-layout.crobuddy-has-preview { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 782px) {
+	.crobuddy-workspace-layout { grid-template-columns: minmax(0, 1fr); }
+	.crobuddy-workspace-nav { flex-direction: row; flex-wrap: wrap; gap: 4px; }
+	.crobuddy-workspace-nav a { padding: 12px; border-left: 0; border-bottom: 3px solid transparent; }
+	.crobuddy-workspace-nav a[aria-current="page"] { border-bottom-color: var(--wp-admin-theme-color, #2271b1); }
+	.crobuddy-settings-card { padding: 16px; }
+	.crobuddy-setup-row { flex-wrap: wrap; }
+	.crobuddy-admin-workspace input, .crobuddy-admin-workspace select, .crobuddy-admin-workspace textarea { font-size: 16px; }
+}
+
+.crobuddy-review-builder [hidden] { display: none !important; }
