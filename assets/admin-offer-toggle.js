@@ -35,6 +35,7 @@
 		} finally {
 			pending = false;
 			checkbox.removeAttribute('aria-disabled');
+			checkbox.dispatchEvent(new Event('crobuddy-offer-toggle-settled'));
 		}
 	});
 })();

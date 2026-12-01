@@ -18,6 +18,13 @@ $crobuddy_step       = (string) $crobuddy_context['step'];
 $crobuddy_discount   = (int) $crobuddy_context['discount'];
 $crobuddy_is_downsell = 'downsell' === $crobuddy_step;
 $crobuddy_is_post_purchase = 'post_purchase' === ( $crobuddy_context['context'] ?? '' );
+crobuddy_measure_offer_step(
+	$crobuddy_is_post_purchase ? 'post_purchase' : 'pre_checkout',
+	$crobuddy_step,
+	$crobuddy_product,
+	'served',
+	$crobuddy_is_post_purchase ? absint( $crobuddy_context['source_order_id'] ?? 0 ) : 0
+);
 ?>
 <!doctype html>
 <html <?php language_attributes(); ?>>
@@ -41,9 +48,13 @@ $crobuddy_is_post_purchase = 'post_purchase' === ( $crobuddy_context['context'] 
 				<h2><?php echo esc_html( $crobuddy_product->get_name() ); ?></h2>
 				<div class="crobuddy-offer-description"><?php echo wp_kses_post( wpautop( $crobuddy_product->get_short_description() ) ); ?></div>
 				<p class="crobuddy-offer-price">
-					<del><?php echo wp_kses_post( wc_price( (float) $crobuddy_context['original_price'] ) ); ?></del>
-					<ins><?php echo wp_kses_post( wc_price( (float) $crobuddy_context['discounted_price'] ) ); ?></ins>
-					<strong><?php echo esc_html( sprintf( /* translators: %d: offer discount percentage. */ __( '%d%% off on this page', 'cro-buddy' ), $crobuddy_discount ) ); ?></strong>
+					<?php if ( $crobuddy_discount > 0 ) : ?>
+						<del><?php echo wp_kses_post( wc_price( (float) $crobuddy_context['original_price'] ) ); ?></del>
+						<ins><?php echo wp_kses_post( wc_price( (float) $crobuddy_context['discounted_price'] ) ); ?></ins>
+						<strong><?php echo esc_html( sprintf( /* translators: %d: offer discount percentage. */ __( '%d%% off on this page', 'cro-buddy' ), $crobuddy_discount ) ); ?></strong>
+					<?php else : ?>
+						<?php echo wp_kses_post( wc_price( (float) $crobuddy_context['original_price'] ) ); ?>
+					<?php endif; ?>
 				</p>
 				<?php if ( ! empty( $crobuddy_context['expiry'] ) ) : ?>
 				<p class="crobuddy-offer-timer" data-offer-expiry="<?php echo esc_attr( (string) ( (int) $crobuddy_context['expiry'] * 1000 ) ); ?>">
@@ -53,7 +64,7 @@ $crobuddy_is_post_purchase = 'post_purchase' === ( $crobuddy_context['context'] 
 				<?php endif; ?>
 				<?php wc_print_notices(); ?>
 				<form class="crobuddy-offer-actions" method="post">
-					<?php wp_nonce_field( 'crobuddy_offer_' . $crobuddy_step, 'crobuddy_offer_nonce' ); ?>
+					<?php wp_nonce_field( crobuddy_offer_decision_nonce_action( $crobuddy_step, $crobuddy_product, $crobuddy_context['run'] ?? '' ), 'crobuddy_offer_nonce' ); ?>
 					<button class="crobuddy-offer-accept wp-element-button" type="submit" name="crobuddy_offer_action" value="accept"><?php echo esc_html( $crobuddy_is_post_purchase ? __( 'Yes, add this in a new order', 'cro-buddy' ) : ( $crobuddy_is_downsell ? __( 'Yes, add this and continue', 'cro-buddy' ) : __( 'Yes, add this to my order', 'cro-buddy' ) ) ); ?></button>
 					<button class="crobuddy-offer-reject wp-element-button" type="submit" name="crobuddy_offer_action" value="reject"><?php echo esc_html( $crobuddy_is_post_purchase ? __( 'No thanks, view my receipt', 'cro-buddy' ) : ( $crobuddy_is_downsell ? __( 'No thanks, continue to checkout', 'cro-buddy' ) : __( 'No thanks', 'cro-buddy' ) ) ); ?></button>
 				</form>

@@ -8,14 +8,29 @@
 
 defined( 'ABSPATH' ) || exit;
 
+require_once __DIR__ . '/advisor.php';
+require_once __DIR__ . '/shopper-preview.php';
+require_once __DIR__ . '/improve-dashboard.php';
+
 /** Stable section keys are also the save allowlist. */
 function crobuddy_settings_sections(): array {
 	return array(
-		'overview'   => __( 'Overview', 'cro-buddy' ),
-		'storefront' => __( 'Storefront', 'cro-buddy' ),
+		'improve'    => __( 'Improve', 'cro-buddy' ),
+		'preview'    => __( 'Shopper preview', 'cro-buddy' ),
+		'results'    => __( 'Funnel results', 'cro-buddy' ),
+		'reports'    => __( 'Reports', 'cro-buddy' ),
+		'journeys'   => __( 'Local journeys', 'cro-buddy' ),
+		'change-log' => __( 'Change log', 'cro-buddy' ),
+		'connections' => __( 'Connections & privacy', 'cro-buddy' ),
+		'changes'    => __( 'Changes', 'cro-buddy' ),
+		'checks'     => __( 'All checks', 'cro-buddy' ),
+		'overview'   => __( 'Setup & compatibility', 'cro-buddy' ),
+		'storefront' => __( 'Store-wide tools', 'cro-buddy' ),
 		'products'   => __( 'Product pages', 'cro-buddy' ),
 		'checkout'   => __( 'Cart & checkout', 'cro-buddy' ),
 		'offers'     => __( 'Offers', 'cro-buddy' ),
+		'funnels'    => __( 'Custom funnels', 'cro-buddy' ),
+		'experiments' => __( 'A/B tests', 'cro-buddy' ),
 		'privacy'    => __( 'Social proof', 'cro-buddy' ),
 	);
 }
@@ -26,7 +41,7 @@ function crobuddy_settings_section_keys( string $section ): array {
 		'storefront' => array( 'promo_enabled', 'promo_text', 'promo_code', 'promo_background', 'instant_search', 'category_navigation', 'footer_policies', 'wishlist' ),
 		'products'   => array( 'product_guidance', 'sticky_cart', 'sale_percentage', 'stock_threshold', 'reassurance_one', 'reassurance_two', 'reassurance_three' ),
 		'checkout'   => array( 'checkout_labels', 'checkout_trust', 'post_purchase_account', 'mobile_sticky_checkout', 'free_shipping_threshold' ),
-		'offers'     => array( 'offer_funnel', 'offer_placement', 'upsell_product_id', 'upsell_discount', 'upsell_countdown', 'downsell_product_id', 'downsell_discount', 'downsell_countdown' ),
+		'offers'     => array( 'offer_funnel', 'offer_placement', 'offer_source', 'offer_fallback', 'upsell_product_id', 'upsell_discount', 'upsell_countdown', 'downsell_product_id', 'downsell_discount', 'downsell_countdown' ),
 		'privacy'    => array( 'recent_sales', 'social_proof_show_names', 'social_proof_days' ),
 	);
 	return $keys[ $section ] ?? array();
@@ -79,7 +94,7 @@ function crobuddy_render_overview(): void {
 	<p><?php esc_html_e( 'Version checks inspect installed requirements locally. Test storefront behavior with your active theme and extensions before deployment.', 'cro-buddy' ); ?></p>
 	<table class="widefat striped"><thead><tr><th><?php esc_html_e( 'Component', 'cro-buddy' ); ?></th><th><?php esc_html_e( 'Installed', 'cro-buddy' ); ?></th><th><?php esc_html_e( 'Required / recommended', 'cro-buddy' ); ?></th><th><?php esc_html_e( 'Status', 'cro-buddy' ); ?></th></tr></thead><tbody>
 	<?php foreach ( crobuddy_environment_checks() as $check ) : ?>
-	<tr><th scope="row"><?php echo esc_html( $check['label'] ); ?></th><td><?php echo esc_html( $check['version'] ?: __( 'Not active', 'cro-buddy' ) ); ?></td><td><?php echo esc_html( $check['minimum'] . ( false === ( $check['required'] ?? true ) ? __( ' (recommended)', 'cro-buddy' ) : '' ) ); ?></td><td><?php echo esc_html( $check['ok'] ? __( 'Meets minimum', 'cro-buddy' ) : ( false === ( $check['required'] ?? true ) ? __( 'Older parent — testing allowed', 'cro-buddy' ) : __( 'Needs attention', 'cro-buddy' ) ) ); ?></td></tr>
+	<tr><th scope="row"><?php echo esc_html( $check['label'] ); ?></th><td><?php echo esc_html( $check['version'] ?: __( 'Not active', 'cro-buddy' ) ); ?></td><td><?php echo esc_html( $check['minimum'] . ( false === ( $check['required'] ?? true ) ? __( ' (recommended)', 'cro-buddy' ) : '' ) ); ?></td><td><?php crobuddy_render_check_status( $check['ok'], $check['ok'] ? __( 'Meets minimum', 'cro-buddy' ) : ( false === ( $check['required'] ?? true ) ? __( 'Older parent — testing allowed', 'cro-buddy' ) : __( 'Needs attention', 'cro-buddy' ) ) ); ?></td></tr>
 	<?php endforeach; ?>
 	</tbody></table><p><a class="button" href="<?php echo esc_url( crobuddy_section_url( 'overview' ) ); ?>"><?php esc_html_e( 'Run checks again', 'cro-buddy' ); ?></a></p>
 	</section>
@@ -106,29 +121,106 @@ function crobuddy_render_workspace(): void {
 	$sections = crobuddy_settings_sections();
 	// Read-only, allowlisted navigation; Settings API saves enforce capability and nonce.
 	// phpcs:ignore WordPress.Security.NonceVerification.Recommended
-	$section  = isset( $_GET['section'] ) && is_string( $_GET['section'] ) ? sanitize_key( wp_unslash( $_GET['section'] ) ) : 'overview';
-	$section  = isset( $sections[ $section ] ) ? $section : 'overview';
+	$section  = isset( $_GET['section'] ) && is_string( $_GET['section'] ) ? sanitize_key( wp_unslash( $_GET['section'] ) ) : 'improve';
+	$section  = isset( $sections[ $section ] ) ? $section : 'improve';
 	$settings = crobuddy_settings();
+	$contextual_preview = in_array( $section, array( 'storefront', 'products', 'checkout', 'privacy' ), true );
 	?>
-	<div class="wrap crobuddy-admin-workspace"><header class="crobuddy-workspace-header"><h1><?php esc_html_e( 'CRO Buddy', 'cro-buddy' ); ?></h1><p><?php esc_html_e( 'Conversion features for your WooCommerce store.', 'cro-buddy' ); ?></p></header>
-	<?php settings_errors(); ?>
-	<div class="crobuddy-workspace-layout"><nav class="crobuddy-workspace-nav" aria-label="<?php esc_attr_e( 'CRO Buddy settings', 'cro-buddy' ); ?>">
-	<?php foreach ( $sections as $key => $label ) : ?><a href="<?php echo esc_url( crobuddy_section_url( $key ) ); ?>" <?php if ( $section === $key ) : ?>aria-current="page"<?php endif; ?>><?php echo esc_html( $label ); ?></a><?php endforeach; ?>
-	<?php if ( current_user_can( 'edit_theme_options' ) ) : ?><a href="<?php echo esc_url( admin_url( 'site-editor.php' ) ); ?>"><?php esc_html_e( 'Edit store design ↗', 'cro-buddy' ); ?></a><?php endif; ?></nav>
-	<main class="crobuddy-workspace-main" id="crobuddy-workspace-main"><h2 class="crobuddy-section-title"><?php echo esc_html( $sections[ $section ] ); ?></h2>
-	<?php if ( 'overview' === $section ) : crobuddy_render_overview(); ?>
+	<?php
+	$navigation = array(
+		array( __( 'Start here', 'cro-buddy' ), array( 'improve' => 'improve', 'checks' => 'audit' ) ),
+		array( __( 'Insights', 'cro-buddy' ), array( 'reports' => 'audit', 'journeys' => 'eye', 'results' => 'checkout', 'change-log' => 'changes' ) ),
+		array( __( 'Toolkit', 'cro-buddy' ), array( 'storefront' => 'toolkit', 'products' => 'product', 'checkout' => 'cart', 'privacy' => 'check', 'preview' => 'eye' ) ),
+		array( __( 'Growth', 'cro-buddy' ), array( 'offers' => 'logo', 'funnels' => 'arrow', 'experiments' => 'audit' ) ),
+		array( __( 'Manage', 'cro-buddy' ), array( 'connections' => 'settings', 'overview' => 'check' ) ),
+	);
+	$catalog = get_transient( 'crobuddy_catalog_checks' );
+	if ( 'improve' === $section && false === $catalog ) {
+		$catalog = crobuddy_refresh_catalog_checks();
+	}
+	?>
+	<div class="crobuddy-admin-workspace crobuddy-mockup">
+		<aside class="sidebar" aria-label="<?php esc_attr_e( 'CRO Buddy navigation', 'cro-buddy' ); ?>">
+			<a class="brand" href="<?php echo esc_url( crobuddy_section_url( 'improve' ) ); ?>"><span class="brand-mark" aria-hidden="true"><?php crobuddy_dashboard_icon( 'logo' ); ?></span><?php esc_html_e( 'CRO Buddy', 'cro-buddy' ); ?></a>
+			<div class="store"><span class="store-avatar"><?php echo esc_html( wp_html_excerpt( get_bloginfo( 'name' ), 1 ) ); ?></span><div><strong><?php echo esc_html( get_bloginfo( 'name' ) ); ?></strong><small><?php esc_html_e( 'WooCommerce', 'cro-buddy' ); ?></small></div></div>
+			<label class="screen-reader-text" for="crobuddy-workspace-search"><?php esc_html_e( 'Find a tool or report', 'cro-buddy' ); ?></label>
+			<input type="search" id="crobuddy-workspace-search" placeholder="<?php esc_attr_e( 'Find a tool or report…', 'cro-buddy' ); ?>" hidden>
+			<nav class="side-nav" aria-label="<?php esc_attr_e( 'CRO Buddy settings', 'cro-buddy' ); ?>">
+			<?php foreach ( $navigation as list( $label, $links ) ) : ?>
+				<div class="crobuddy-nav-group">
+					<h2><?php echo esc_html( $label ); ?></h2>
+					<?php foreach ( $links as $id => $icon ) : ?>
+							<a class="nav-btn" data-crobuddy-section-link href="<?php echo esc_url( crobuddy_section_url( $id ) ); ?>" <?php if ( $id === $section ) : ?>aria-current="page"<?php endif; ?>><?php crobuddy_dashboard_icon( $icon ); ?><?php echo esc_html( $sections[ $id ] ); ?></a>
+					<?php endforeach; ?>
+					<?php if ( isset( $links['overview'] ) && current_user_can( 'edit_theme_options' ) ) : ?>
+						<a class="nav-btn" href="<?php echo esc_url( admin_url( 'site-editor.php' ) ); ?>"><?php crobuddy_dashboard_icon( 'settings' ); ?><?php esc_html_e( 'Storefront Presentation', 'cro-buddy' ); ?></a>
+					<?php endif; ?>
+				</div>
+			<?php endforeach; ?>
+			</nav>
+		</aside>
+		<div class="workspace">
+			<header class="topbar">
+				<p class="screen-reader-text" role="status" data-crobuddy-navigation-status data-label="<?php esc_attr_e( 'Opening section…', 'cro-buddy' ); ?>"></p>
+				<div class="crumb"><span>WooCommerce</span><span aria-hidden="true">/</span><strong><?php echo esc_html( $sections[ $section ] ); ?></strong></div>
+				<?php if ( ! empty( $catalog['checked_at'] ) ) : ?>
+					<span class="freshness"><i class="live-dot"></i><?php echo esc_html( sprintf( /* translators: %s: the date and time of the latest catalog check. */ __( 'Catalog checked %s', 'cro-buddy' ), wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $catalog['checked_at'] ) ) ); ?></span>
+				<?php endif; ?>
+			</header>
+			<div class="layout" id="crobuddy-workspace-main" data-section="<?php echo esc_attr( $section ); ?>">
+				<?php settings_errors(); ?>
+				<?php if ( '1' === ( $_GET['from_report'] ?? '' ) && in_array( $section, array( 'checks', 'products', 'checkout' ), true ) ) : ?>
+					<p><a class="btn secondary small" href="<?php echo esc_url( crobuddy_insights_url( crobuddy_insights_report_filters() ) ); ?>"><?php esc_html_e( 'Back to reports', 'cro-buddy' ); ?></a></p>
+				<?php endif; ?>
+				<?php if ( 'improve' !== $section ) : ?><h1 class="crobuddy-section-title"><?php echo esc_html( $sections[ $section ] ); ?></h1><?php endif; ?>
+	<?php if ( 'improve' === $section ) : crobuddy_render_improve_dashboard( $catalog ); ?>
+	<?php elseif ( 'checks' === $section ) : crobuddy_render_improve( true ); ?>
+	<?php elseif ( isset( crobuddy_insights_sections()[ $section ] ) ) : ?>
+		<?php if ( defined( 'CROBUDDY_INSIGHTS_ACTIVE' ) ) : ?>
+			<?php \CROBuddy\Insights\Admin::render(); ?>
+			<?php if ( 'change-log' === $section ) : crobuddy_render_changes(); endif; ?>
+			<?php if ( 'connections' === $section ) : crobuddy_render_digest_setting(); endif; ?>
+		<?php else : ?>
+			<section class="crobuddy-settings-card"><h2><?php esc_html_e( 'Insights is unavailable here', 'cro-buddy' ); ?></h2>
+				<?php if ( PHP_VERSION_ID < 80000 ) : ?>
+					<p><?php esc_html_e( 'Insights needs PHP 8.0 or later.', 'cro-buddy' ); ?></p>
+				<?php else : ?>
+					<p><?php esc_html_e( 'An active legacy Insights plugin manages collection and reporting on this site.', 'cro-buddy' ); ?></p>
+					<a class="button" href="<?php echo esc_url( add_query_arg( array( 'page' => 'convertsell-insights', 'tab' => crobuddy_insights_tab() ), admin_url( 'admin.php' ) ) ); ?>"><?php esc_html_e( 'Open legacy Insights', 'cro-buddy' ); ?></a>
+				<?php endif; ?>
+			</section>
+		<?php endif; ?>
+	<?php elseif ( 'results' === $section ) : crobuddy_render_results(); ?>
+	<?php elseif ( 'changes' === $section ) : crobuddy_render_changes(); ?>
+	<?php elseif ( 'preview' === $section ) : crobuddy_render_shopper_preview(); ?>
+	<?php elseif ( 'funnels' === $section ) : \CROBuddy\FunnelAdmin::render(); ?>
+	<?php elseif ( 'experiments' === $section ) : require CROBUDDY_PATH . 'includes/admin-experiments.php'; ?>
+	<?php elseif ( 'overview' === $section ) : crobuddy_render_overview(); ?>
 	<?php elseif ( ! function_exists( 'wc_get_product' ) ) : ?><div class="notice notice-warning inline"><p><?php esc_html_e( 'Activate WooCommerce to configure storefront features. Your saved settings have been kept.', 'cro-buddy' ); ?></p></div>
 	<?php else : ?>
-	<div class="crobuddy-editor-layout<?php echo 'offers' === $section ? ' crobuddy-has-preview' : ''; ?>"><div>
+	<?php
+	$settings_headings = array(
+		'storefront' => __( 'Storefront settings', 'cro-buddy' ),
+		'products' => __( 'Product page settings', 'cro-buddy' ),
+		'checkout' => __( 'Cart and checkout settings', 'cro-buddy' ),
+		'offers' => __( 'Store-wide offers', 'cro-buddy' ),
+		'privacy' => __( 'Recent purchases', 'cro-buddy' ),
+	);
+	?>
+	<div class="crobuddy-editor-layout<?php echo 'offers' === $section || $contextual_preview ? ' crobuddy-has-preview' : ''; ?>"><div>
 	<form method="post" action="options.php" id="crobuddy-section-settings" data-crobuddy-dirty-form>
 	<?php settings_fields( 'crobuddy_settings_group' ); ?>
 	<input type="hidden" name="crobuddy_settings_section" value="<?php echo esc_attr( $section ); ?>">
-	<section class="crobuddy-settings-card"><h3><?php echo esc_html( 'privacy' === $section ? __( 'Recent purchases', 'cro-buddy' ) : $sections[ $section ] ); ?></h3><table class="form-table" role="presentation">
+	<section class="crobuddy-settings-card">
+	<h2><?php echo esc_html( $settings_headings[ $section ] ); ?></h2>
+	<?php if ( 'storefront' === $section ) : ?>
+		<p class="description"><?php esc_html_e( 'Enabling the wishlist creates or reuses a published page. Shoppers’ saved items stay in their browser.', 'cro-buddy' ); ?></p>
+	<?php endif; ?>
+	<table class="form-table" role="presentation">
 	<?php
 	switch ( $section ) {
 		case 'storefront':
 			foreach ( array( 'promo_enabled' => __( 'Promotion strip', 'cro-buddy' ), 'instant_search' => __( 'Instant product search', 'cro-buddy' ), 'category_navigation' => __( 'Shop category navigation', 'cro-buddy' ), 'footer_policies' => __( 'Footer policy links', 'cro-buddy' ), 'wishlist' => __( 'Browser wishlist', 'cro-buddy' ) ) as $key => $label ) { crobuddy_checkbox_row( $key, $label, $settings ); }
-			echo '<p class="description">' . esc_html__( 'Promotion strip adds a highlighted store notice. Browser wishlist adds a link beside the native header cart controls. Enabling wishlist creates or reuses a published page; saved items stay in the visitor’s browser.', 'cro-buddy' ) . '</p>';
 			?>
 			<tr><th scope="row"><label for="crobuddy-promo-background"><?php esc_html_e( 'Promotion background', 'cro-buddy' ); ?></label></th><td>
 			<input type="text" id="crobuddy-promo-background" class="crobuddy-color-picker" name="crobuddy_settings[promo_background]" value="<?php echo esc_attr( $settings['promo_background'] ); ?>">
@@ -160,18 +252,123 @@ function crobuddy_render_workspace(): void {
 			break;
 	}
 	?>
-	</table></section>
-	<?php submit_button( __( 'Save changes', 'cro-buddy' ) ); ?><p class="crobuddy-save-status" role="status" aria-live="polite"></p>
+	</table>
+	<div class="crobuddy-settings-actions<?php echo 'offers' === $section ? ' crobuddy-offer-actions' : ''; ?>">
+		<?php submit_button( __( 'Save changes', 'cro-buddy' ), 'primary', 'submit', false ); ?>
+		<?php if ( 'offers' === $section ) : ?>
+			<button class="button" type="button" data-offer-discard hidden><?php esc_html_e( 'Discard edits', 'cro-buddy' ); ?></button>
+		<?php endif; ?>
+		<p class="crobuddy-save-status" role="status" aria-live="polite"></p>
+	</div>
+	</section>
 	</form>
 	<?php if ( 'privacy' === $section ) : require CROBUDDY_PATH . 'includes/admin-reviews.php'; endif; ?>
-	<?php if ( 'checkout' === $section ) : ?><section class="crobuddy-settings-card"><?php crobuddy_render_checkout_settings(); ?></section><?php endif; ?>
+	<?php if ( in_array( $section, array( 'checkout', 'offers' ), true ) ) : ?><section class="crobuddy-settings-card"><?php crobuddy_render_checkout_settings( $section ); ?></section><?php endif; ?>
 	</div>
-	<?php if ( 'offers' === $section ) : crobuddy_render_offer_preview( $settings ); endif; ?>
+	<?php if ( 'offers' === $section ) : ?>
+		<div>
+			<?php crobuddy_render_offer_editor_preview( $settings ); ?>
+			<?php crobuddy_render_interactive_preview( $settings, crobuddy_checkout_settings(), 'checkout-addons' ); ?>
+		</div>
+	<?php elseif ( $contextual_preview ) : ?>
+		<?php crobuddy_render_interactive_preview( $settings, crobuddy_checkout_settings(), $section ); ?>
+	<?php endif; ?>
 	</div>
 	<?php endif; ?>
-	</main></div></div>
+	</div></div></div>
 	<?php
 }
+
+function crobuddy_render_offer_editor_preview( array $settings ): void {
+	wp_enqueue_script( 'crobuddy-offer-editor', CROBUDDY_URL . 'assets/offer-editor.js', array( 'jquery', 'wp-i18n', 'crobuddy-admin-settings', 'crobuddy-admin-offer-toggle' ), CROBUDDY_VERSION, true );
+	wp_set_script_translations( 'crobuddy-offer-editor', 'cro-buddy' );
+	wp_localize_script( 'crobuddy-offer-editor', 'crobuddyOfferEditor', array(
+		'url' => admin_url( 'admin-ajax.php' ),
+		'nonce' => wp_create_nonce( 'crobuddy_offer_editor' ),
+		'store' => get_bloginfo( 'name' ),
+		'hostname' => wp_parse_url( home_url(), PHP_URL_HOST ),
+	) );
+	?>
+	<aside class="crobuddy-settings-card crobuddy-offer-studio" data-offer-editor aria-label="<?php esc_attr_e( 'Shopper preview', 'cro-buddy' ); ?>">
+		<header class="crobuddy-offer-studio-header">
+			<h3><?php esc_html_e( 'Shopper preview', 'cro-buddy' ); ?></h3>
+			<div role="group" aria-label="<?php esc_attr_e( 'Offer version', 'cro-buddy' ); ?>">
+				<button type="button" class="button" data-offer-version="draft" aria-pressed="true"><?php esc_html_e( 'Draft', 'cro-buddy' ); ?></button>
+				<button type="button" class="button" data-offer-version="saved" aria-pressed="false"><?php esc_html_e( 'Saved', 'cro-buddy' ); ?></button>
+			</div>
+		</header>
+		<div class="crobuddy-offer-studio-steps" role="group" aria-label="<?php esc_attr_e( 'Offer step', 'cro-buddy' ); ?>">
+			<button type="button" class="button" data-offer-step="upsell" aria-pressed="true"><?php esc_html_e( 'Upsell', 'cro-buddy' ); ?></button>
+			<button type="button" class="button" data-offer-step="downsell" aria-pressed="false"><?php esc_html_e( 'Downsell', 'cro-buddy' ); ?></button>
+		</div>
+		<div class="crobuddy-offer-studio-steps" data-offer-basket-row hidden>
+			<label for="crobuddy-preview-basket"><?php esc_html_e( 'Sample basket', 'cro-buddy' ); ?></label>
+			<select id="crobuddy-preview-basket">
+				<option value=""><?php esc_html_e( 'Choose a sample item', 'cro-buddy' ); ?></option>
+				<?php foreach ( crobuddy_preview_products() as $product ) : ?>
+					<option value="<?php echo esc_attr( (string) $product['id'] ); ?>"><?php echo esc_html( $product['name'] ); ?></option>
+				<?php endforeach; ?>
+			</select>
+		</div>
+		<div class="crobuddy-offer-studio-canvas" data-offer-canvas aria-live="polite">
+			<noscript><?php crobuddy_render_offer_preview( $settings ); ?></noscript>
+		</div>
+		<footer class="crobuddy-offer-studio-footer">
+			<p><?php esc_html_e( 'Sample shopper view using your catalog. Try both decisions before saving.', 'cro-buddy' ); ?></p>
+			<a href="<?php echo esc_url( wc_get_page_permalink( 'shop' ) ); ?>" target="_blank" rel="noopener"><?php esc_html_e( 'Open live storefront', 'cro-buddy' ); ?></a>
+		</footer>
+	</aside>
+	<?php
+}
+
+/** Read the chosen catalog data with the same eligibility and price rules as storefront offers. */
+function crobuddy_offer_editor_product(): void {
+	check_ajax_referer( 'crobuddy_offer_editor', 'nonce' );
+	if ( ! current_user_can( 'manage_woocommerce' ) ) {
+		wp_send_json_error( null, 403 );
+	}
+	$id = isset( $_POST['product'] ) && is_scalar( $_POST['product'] ) ? absint( $_POST['product'] ) : 0;
+	$discount = isset( $_POST['discount'] ) && is_scalar( $_POST['discount'] ) ? min( 100, absint( $_POST['discount'] ) ) : 0;
+	$placement = isset( $_POST['placement'] ) && is_string( $_POST['placement'] ) ? sanitize_key( wp_unslash( $_POST['placement'] ) ) : '';
+	$source = isset( $_POST['source'] ) && is_string( $_POST['source'] ) ? sanitize_key( wp_unslash( $_POST['source'] ) ) : '';
+	$basket = isset( $_POST['basket'] ) && is_scalar( $_POST['basket'] ) ? absint( $_POST['basket'] ) : 0;
+	$reason = '';
+	if ( $basket && 'manual' !== $source && isset( crobuddy_offer_sources()[ $source ] ) ) {
+		$match = crobuddy_select_offer( array( $basket ), array(
+			'offer_source' => $source,
+			'offer_placement' => $placement,
+			'offer_fallback' => 'manual' === ( $_POST['fallback'] ?? '' ) ? 'manual' : 'skip',
+			'upsell_product_id' => $id,
+		) );
+		$id = $match['id'];
+		if ( ! $id ) {
+			wp_send_json_success( array( 'no_match' => true ) );
+		}
+		$reason = 'fallback' === $match['source'] ? __( 'No eligible match. Showing your selected fallback.', 'cro-buddy' ) :
+			sprintf( /* translators: 1: offer source, 2: basket product. */ __( 'Selected by %1$s for %2$s.', 'cro-buddy' ), crobuddy_offer_sources()[ $source ], get_the_title( $match['origin'] ) );
+	}
+	$product = $id ? wc_get_product( $id ) : false;
+	$issue = crobuddy_offer_product_issue_for_product( $product );
+	if ( $issue ) {
+		wp_send_json_error( array( 'message' => crobuddy_offer_product_issue_message( $issue ) ), 422 );
+	}
+	$raw_price = (float) $product->get_price();
+	$base = wc_get_price_to_display( $product );
+	$price = wc_get_price_to_display( $product, array( 'price' => $raw_price * ( 1 - $discount / 100 ) ) );
+	$format = static function ( $value ): string {
+		return html_entity_decode( wp_strip_all_tags( wc_price( $value ) ), ENT_QUOTES, 'UTF-8' );
+	};
+	wp_send_json_success( array(
+		'id' => $product->get_id(),
+		'reason' => $reason,
+		'name' => $product->get_name(),
+		'sku' => $product->get_sku(),
+		'image' => wp_get_attachment_image_url( $product->get_image_id(), 'woocommerce_thumbnail' ) ?: wc_placeholder_img_src(),
+		'price' => $format( $price ),
+		'original' => $price < $base ? $format( $base ) : '',
+	) );
+}
+add_action( 'wp_ajax_crobuddy_offer_editor_product', 'crobuddy_offer_editor_product' );
 
 /** Catalog-backed preview, explicitly based on saved settings. */
 function crobuddy_render_offer_preview( array $settings ): void {

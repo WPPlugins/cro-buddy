@@ -8,6 +8,13 @@ require_once CROBUDDY_PATH . 'includes/checkout-extras.php';
 require_once CROBUDDY_PATH . 'includes/checkout-content.php';
 require_once CROBUDDY_PATH . 'includes/admin-settings.php';
 require_once CROBUDDY_PATH . 'includes/reviews.php';
+require_once CROBUDDY_PATH . 'includes/funnels.php';
+require_once CROBUDDY_PATH . 'includes/experiments.php';
+require_once CROBUDDY_PATH . 'includes/measurement.php';
+require_once CROBUDDY_PATH . 'includes/journey-measurement.php';
+require_once CROBUDDY_PATH . 'includes/advisor-digest.php';
+require_once CROBUDDY_PATH . 'includes/legacy-migration.php';
+require_once CROBUDDY_PATH . 'includes/offer-matching.php';
 
 /** Declare compatibility for WooCommerce storage and checkout features used by this plugin. */
 function crobuddy_declare_woocommerce_compatibility(): void {
@@ -44,6 +51,8 @@ function crobuddy_defaults(): array {
 		'social_proof_days'      => 30,
 		'offer_funnel'           => 0,
 		'offer_placement'        => 'pre_checkout',
+		'offer_source'           => 'manual',
+		'offer_fallback'         => 'skip',
 		'upsell_product_id'      => 0,
 		'upsell_discount'        => 50,
 		'upsell_countdown'       => 10,
@@ -73,6 +82,7 @@ function crobuddy_settings(): array {
  * Seed defaults without overwriting existing choices.
  */
 function crobuddy_activate_runtime(): void {
+	crobuddy_import_legacy_options();
 	add_option( 'crobuddy_settings', crobuddy_defaults() );
 	crobuddy_register_offer_route();
 	flush_rewrite_rules();
@@ -83,6 +93,12 @@ function crobuddy_activate_runtime(): void {
  * Flush the dedicated offer route when the plugin is deactivated.
  */
 function crobuddy_deactivate(): void {
+	if ( defined( 'CROBUDDY_INSIGHTS_ACTIVE' ) ) {
+		wp_clear_scheduled_hook( 'csi_cleanup' );
+	}
+	wp_clear_scheduled_hook( 'crobuddy_daily_catalog_check' );
+	wp_clear_scheduled_hook( 'crobuddy_daily_digest' );
+	wp_clear_scheduled_hook( 'crobuddy_funnel_cleanup' );
 	flush_rewrite_rules();
 }
 register_deactivation_hook( CROBUDDY_FILE, 'crobuddy_deactivate' );
@@ -144,7 +160,8 @@ function crobuddy_ajax_set_offer_enabled(): void {
 	}
 	$settings = crobuddy_settings();
 	if ( '1' === $enabled ) {
-		$issue = crobuddy_offer_product_issue( absint( $settings['upsell_product_id'] ?? 0 ), true );
+		$automatic = 'manual' !== $settings['offer_source'] && in_array( $settings['offer_placement'], array( 'cart_inline', 'mini_cart' ), true );
+		$issue = crobuddy_offer_product_issue( absint( $settings['upsell_product_id'] ?? 0 ), ! $automatic || 'manual' === $settings['offer_fallback'] );
 		if ( '' === $issue ) { $issue = crobuddy_offer_product_issue( absint( $settings['downsell_product_id'] ?? 0 ) ); }
 		if ( $issue ) { wp_send_json_error( array( 'message' => crobuddy_offer_product_issue_message( $issue ) ), 400 ); }
 	}
@@ -186,7 +203,10 @@ function crobuddy_sanitize_settings( $input ): array {
 	$output['downsell_discount']       = max( 0, min( 100, absint( $input['downsell_discount'] ?? $defaults['downsell_discount'] ) ) );
 	$output['downsell_countdown']      = max( 0, min( 1440, absint( $input['downsell_countdown'] ?? $defaults['downsell_countdown'] ) ) );
 	$placement                         = sanitize_key( $input['offer_placement'] ?? $defaults['offer_placement'] );
-	$output['offer_placement']         = in_array( $placement, array( 'pre_checkout', 'checkout_inline', 'post_purchase' ), true ) ? $placement : $defaults['offer_placement'];
+	$output['offer_placement']         = in_array( $placement, array( 'pre_checkout', 'checkout_inline', 'post_purchase', 'cart_inline', 'mini_cart' ), true ) ? $placement : $defaults['offer_placement'];
+	$source = is_string( $input['offer_source'] ?? null ) ? $input['offer_source'] : '';
+	$output['offer_source'] = isset( crobuddy_offer_sources()[ $source ] ) ? $source : 'manual';
+	$output['offer_fallback'] = 'manual' === ( $input['offer_fallback'] ?? '' ) ? 'manual' : 'skip';
 	$output['reassurance_one']         = sanitize_text_field( $input['reassurance_one'] ?? $defaults['reassurance_one'] );
 	$output['reassurance_two']         = sanitize_text_field( $input['reassurance_two'] ?? $defaults['reassurance_two'] );
 	$output['reassurance_three']       = sanitize_text_field( $input['reassurance_three'] ?? $defaults['reassurance_three'] );
@@ -194,17 +214,28 @@ function crobuddy_sanitize_settings( $input ): array {
 	return $output;
 }
 
-/**
- * Register the WooCommerce submenu.
- */
+/** Return the heavier growth-arrow mark. WordPress recolors its fill for the admin theme. */
+function crobuddy_admin_menu_icon_svg(): string {
+	return '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24">'
+		. '<g fill="#000" transform="translate(0 2)">'
+		. '<path d="M3.78 17.28 9.28 11.78 7.72 10.22 2.22 15.72Z M7.78 11.83 11.78 15.33 13.22 13.67 9.22 10.17Z M13.32 15.23 21.82 5.73 20.18 4.27 11.68 13.77Z"/>'
+		. '<circle cx="3" cy="16.5" r="1.1"/><circle cx="8.5" cy="11" r="1.1"/><circle cx="12.5" cy="14.5" r="1.1"/>'
+		. '<path d="M15 3.9h6A1.1 1.1 0 0 1 22.1 5v6a1.1 1.1 0 0 1-2.2 0V6.1H15a1.1 1.1 0 0 1 0-2.2Z"/>'
+		. '<rect x="3.1" y="4.1" width="5.8" height="1.8" rx=".9"/><rect x="5.1" y="2.1" width="1.8" height="5.8" rx=".9"/>'
+		. '</g>'
+		. '</svg>';
+}
+
+/** Register the CRO Buddy workspace next to the WooCommerce menus. */
 function crobuddy_admin_menu(): void {
-	add_submenu_page(
-		class_exists( 'WooCommerce' ) ? 'woocommerce' : 'options-general.php',
+	add_menu_page(
 		__( 'CRO Buddy', 'cro-buddy' ),
 		__( 'CRO Buddy', 'cro-buddy' ),
 		'manage_woocommerce',
 		'cro-buddy',
-		'crobuddy_render_settings_page'
+		'crobuddy_render_settings_page',
+		'data:image/svg+xml;base64,' . base64_encode( crobuddy_admin_menu_icon_svg() ),
+		55.7
 	);
 }
 add_action( 'admin_menu', 'crobuddy_admin_menu' );
@@ -215,24 +246,42 @@ add_action( 'admin_menu', 'crobuddy_admin_menu' );
  * @param string $hook_suffix Current admin page hook.
  */
 function crobuddy_admin_assets( string $hook_suffix ): void {
-	if ( ! in_array( $hook_suffix, array( 'woocommerce_page_cro-buddy', 'settings_page_cro-buddy' ), true ) ) {
+	if ( 'toplevel_page_cro-buddy' !== $hook_suffix ) {
 		return;
 	}
-	wp_enqueue_style( 'woocommerce_admin_styles' );
-	wp_enqueue_style( 'wp-color-picker' );
+	// Read-only workspace routes determine which controls are needed.
+	// phpcs:ignore WordPress.Security.NonceVerification.Recommended
+	$section = isset( $_GET['section'] ) && is_string( $_GET['section'] ) ? sanitize_key( wp_unslash( $_GET['section'] ) ) : 'improve';
+	$dependencies = array();
+	if ( in_array( $section, array( 'offers', 'privacy', 'experiments' ), true ) ) {
+		wp_enqueue_style( 'woocommerce_admin_styles' );
+		$dependencies[] = 'wc-enhanced-select';
+	}
+	if ( 'experiments' === $section ) {
+		wp_enqueue_script( 'crobuddy-campaign-editor', CROBUDDY_URL . 'assets/campaign-editor.js', array( 'wc-enhanced-select' ), CROBUDDY_VERSION, true );
+	}
+	if ( 'storefront' === $section ) {
+		wp_enqueue_style( 'wp-color-picker' );
+		$dependencies[] = 'wp-color-picker';
+	}
 	wp_enqueue_style( 'crobuddy-admin-settings', CROBUDDY_URL . 'assets/admin-settings.css', array(), CROBUDDY_VERSION );
-	wp_enqueue_script( 'crobuddy-admin-settings', CROBUDDY_URL . 'assets/admin-settings.js', array( 'jquery', 'wc-enhanced-select', 'wp-color-picker' ), CROBUDDY_VERSION, true );
-	wp_enqueue_script( 'wc-enhanced-select' );
-	crobuddy_reviews_assets();
-	wp_localize_script( 'crobuddy-admin-settings', 'crobuddyReviewBuilder', array(
-		'url' => admin_url( 'admin-ajax.php' ),
-		'nonce' => wp_create_nonce( 'crobuddy_preview_reviews' ),
-		'loading' => __( 'Generating preview…', 'cro-buddy' ),
-		'error' => __( 'Could not generate the preview. Check your selection and try again.', 'cro-buddy' ),
-		'changed' => __( 'Selection changed. Generate a new shortcode and preview.', 'cro-buddy' ),
-		'copied' => __( 'Shortcode copied.', 'cro-buddy' ),
-		'copyHelp' => __( 'Select and copy the shortcode below.', 'cro-buddy' ),
-	) );
+	wp_enqueue_style( 'crobuddy-admin-mockup', CROBUDDY_URL . 'assets/admin-mockup.css', array( 'crobuddy-admin-settings' ), CROBUDDY_VERSION );
+	wp_enqueue_script( 'crobuddy-admin-settings', CROBUDDY_URL . 'assets/admin-settings.js', $dependencies, CROBUDDY_VERSION, true );
+	if ( 'privacy' === $section ) {
+		crobuddy_reviews_assets();
+		wp_localize_script( 'crobuddy-admin-settings', 'crobuddyReviewBuilder', array(
+			'url' => admin_url( 'admin-ajax.php' ),
+			'nonce' => wp_create_nonce( 'crobuddy_preview_reviews' ),
+			'loading' => __( 'Generating preview…', 'cro-buddy' ),
+			'error' => __( 'Could not generate the preview. Check your selection and try again.', 'cro-buddy' ),
+			'changed' => __( 'Selection changed. Generate a new shortcode and preview.', 'cro-buddy' ),
+			'copied' => __( 'Shortcode copied.', 'cro-buddy' ),
+			'copyHelp' => __( 'Select and copy the shortcode below.', 'cro-buddy' ),
+		) );
+	}
+	if ( 'offers' !== $section ) {
+		return;
+	}
 	wp_enqueue_script( 'crobuddy-admin-offer-toggle', CROBUDDY_URL . 'assets/admin-offer-toggle.js', array(), CROBUDDY_VERSION, true );
 	wp_localize_script( 'crobuddy-admin-offer-toggle', 'crobuddyOfferToggle', array(
 		'url'      => admin_url( 'admin-ajax.php' ),
@@ -387,6 +436,7 @@ function crobuddy_frontend_feature_flags(array $settings): array {
 		'cart'            => ( $is_cart || crobuddy_is_active_checkout() ) && (float) $settings['free_shipping_threshold'] > 0,
 		'checkout'        => crobuddy_is_active_checkout() && ! empty( $settings['checkout_labels'] ),
 		'commerce'        => ( $is_cart || $is_checkout || $is_account || $is_offer ) && ( (float) $settings['free_shipping_threshold'] > 0 || ! empty( $settings['checkout_trust'] ) || ! empty( $settings['post_purchase_account'] ) || ! empty( $settings['offer_funnel'] ) ),
+		'miniOffer'       => ! empty( $settings['offer_funnel'] ) && 'mini_cart' === $settings['offer_placement'] && ! $is_checkout && ! $is_offer,
 		'offer'           => $is_offer || ( ! empty( $settings['offer_funnel'] ) && ( $is_cart || $is_checkout ) ),
 		'recentPurchases' => ! empty( $settings['recent_sales'] ) && ! $is_offer && ! $is_cart && ! $is_checkout && ! $is_account,
 	);
@@ -409,7 +459,7 @@ function crobuddy_enqueue_assets(): void {
 	wp_enqueue_script(
 		'crobuddy-toolkit',
 		CROBUDDY_URL . 'assets/toolkit.js',
-		array(),
+		! empty( crobuddy_frontend_feature_flags( $settings )['miniOffer'] ) ? array( 'wc-blocks-checkout' ) : array(),
 		CROBUDDY_VERSION,
 		array(
 			'in_footer' => true,
@@ -422,6 +472,8 @@ function crobuddy_enqueue_assets(): void {
 		array(
 			'features'          => crobuddy_frontend_feature_flags( $settings ),
 			'ajaxUrl'           => admin_url( 'admin-ajax.php' ),
+			'miniOfferUrl'      => WC_AJAX::get_endpoint( 'crobuddy_mini_offer' ),
+			'offerRetry'        => __( 'The offer changed or could not be saved. Try again.', 'cro-buddy' ),
 			'nonce'             => wp_create_nonce( 'crobuddy_search_products' ),
 			'instantSearch'     => ! empty( $settings['instant_search'] ),
 			'wishlist'          => ! empty( $settings['wishlist'] ),
@@ -895,7 +947,7 @@ function crobuddy_recent_purchase_events( array $settings ): array {
 	$events = array();
 
 	foreach ( $orders as $order ) {
-		if ( ! $order instanceof WC_Order ) {
+		if ( ! $order instanceof WC_Order || $order->get_meta( \CROBuddy\Experiments::QA_META, true ) ) {
 			continue;
 		}
 		foreach ( $order->get_items( 'line_item' ) as $item ) {
@@ -994,6 +1046,22 @@ function crobuddy_offer_product( string $step, array $settings ): ?WC_Product {
 	return $product;
 }
 
+/** Keep a campaign request scoped even if its session or cart no longer matches. */
+function crobuddy_requested_funnel_run(): string {
+	// Read-only routing marker. The cart and WooCommerce session still authorize the run.
+	// phpcs:ignore WordPress.Security.NonceVerification.Recommended
+	$value = isset( $_GET['crobuddy_run'] ) && is_string( $_GET['crobuddy_run'] ) ? wp_unslash( $_GET['crobuddy_run'] ) : '';
+	return preg_match( '/^[a-f0-9]{64}$/D', $value ) ? $value : '';
+}
+
+function crobuddy_campaign_checkout_url( string $run ): string {
+	return $run ? add_query_arg( 'crobuddy_run', $run, wc_get_checkout_url() ) : wc_get_checkout_url();
+}
+
+function crobuddy_offer_decision_nonce_action( string $step, WC_Product $product, string $run ): string {
+	return 'crobuddy_offer_' . $step . '_' . $product->get_id() . '_' . $run;
+}
+
 /**
  * Build the offer page URL for a funnel step.
  *
@@ -1002,8 +1070,11 @@ function crobuddy_offer_product( string $step, array $settings ): ?WC_Product {
  * @param WC_Order|null $source_order Completed source order for post-purchase offers.
  * @return string
  */
-function crobuddy_offer_url( string $step, string $context = 'pre_checkout', ?WC_Order $source_order = null ): string {
+function crobuddy_offer_url( string $step, string $context = 'pre_checkout', ?WC_Order $source_order = null, string $run = '' ): string {
 	$args = array( 'step' => $step );
+	if ( $run ) {
+		$args['crobuddy_run'] = $run;
+	}
 	if ( 'post_purchase' === $context && $source_order ) {
 		$args['context']  = 'post_purchase';
 		$args['order_id'] = $source_order->get_id();
@@ -1024,10 +1095,25 @@ function crobuddy_post_purchase_source_order(): ?WC_Order {
 	$key      = isset( $_GET['key'] ) && is_string( $_GET['key'] ) ? sanitize_text_field( wp_unslash( $_GET['key'] ) ) : '';
 	// phpcs:enable WordPress.Security.NonceVerification.Recommended
 	$order    = $order_id ? wc_get_order( $order_id ) : false;
-	if ( ! $order || '' === $key || ! hash_equals( $order->get_order_key(), $key ) || $order->has_status( array( 'cancelled', 'failed', 'refunded' ) ) ) {
+	if ( ! $order || '' === $key || ! hash_equals( $order->get_order_key(), $key ) || ! $order->is_paid() || ! $order->get_date_paid() ) {
 		return null;
 	}
 	return $order;
+}
+
+/** Read funnel attribution from the order after WooCommerce clears its cart. */
+function crobuddy_order_has_custom_funnel( WC_Order $order ): bool {
+	$legacy_run = $order->get_meta( '_pot_funnel_run' );
+	if ( is_string( $legacy_run ) && preg_match( '/^[a-f0-9]{64}$/D', $legacy_run ) ) {
+		return true;
+	}
+	foreach ( $order->get_items() as $item ) {
+		$id = $item->get_meta( '_crobuddy_funnel_id' );
+		if ( \CROBuddy\Funnels::valid_id( $id ) || 'yes' === $item->get_meta( '_crobuddy_legacy_funnel_scoped' ) ) {
+			return true;
+		}
+	}
+	return false;
 }
 
 /**
@@ -1038,7 +1124,7 @@ function crobuddy_post_purchase_source_order(): ?WC_Order {
  * @param string        $context      pre_checkout or post_purchase.
  * @param WC_Order|null $source_order Completed source order.
  */
-function crobuddy_finish_offer_funnel( string $context = 'pre_checkout', ?WC_Order $source_order = null ): void {
+function crobuddy_finish_offer_funnel( string $context = 'pre_checkout', ?WC_Order $source_order = null, string $run = '' ): void {
 	if ( WC()->session ) {
 		WC()->session->__unset( 'crobuddy_offer_expiry_upsell' );
 		WC()->session->__unset( 'crobuddy_offer_expiry_downsell' );
@@ -1048,7 +1134,7 @@ function crobuddy_finish_offer_funnel( string $context = 'pre_checkout', ?WC_Ord
 			WC()->session->set( 'crobuddy_offer_funnel_complete', 1 );
 		}
 	}
-	wp_safe_redirect( wc_get_checkout_url() );
+	wp_safe_redirect( crobuddy_campaign_checkout_url( $run ) );
 	exit;
 }
 
@@ -1065,14 +1151,14 @@ function crobuddy_reject_offer( string $step, array $settings, string $context =
 		WC()->session->__unset( 'crobuddy_offer_expiry_' . $step );
 	}
 	if ( 'upsell' === $step && crobuddy_offer_product( 'downsell', $settings ) ) {
-		wp_safe_redirect( crobuddy_offer_url( 'downsell', $context, $source_order ) );
+		wp_safe_redirect( crobuddy_offer_url( 'downsell', $context, $source_order, $settings['funnel_run'] ?? '' ) );
 		exit;
 	}
 	if ( 'post_purchase' === $context && $source_order ) {
 		wp_safe_redirect( $source_order->get_checkout_order_received_url() );
 		exit;
 	}
-	crobuddy_finish_offer_funnel( $context, $source_order );
+	crobuddy_finish_offer_funnel( $context, $source_order, $settings['funnel_run'] ?? '' );
 }
 
 /**
@@ -1119,7 +1205,7 @@ function crobuddy_sync_offer_session( array $settings ): void {
 		$cart[ $key ] = array( (int) $item['product_id'], (int) ( $item['variation_id'] ?? 0 ), (float) $item['quantity'] );
 	}
 	ksort( $cart );
-	$config = array_intersect_key( $settings, array_flip( array( 'offer_placement', 'upsell_product_id', 'upsell_discount', 'upsell_countdown', 'downsell_product_id', 'downsell_discount', 'downsell_countdown' ) ) );
+	$config = array_intersect_key( $settings, array_flip( array( 'funnel_run', 'offer_placement', 'upsell_product_id', 'upsell_discount', 'upsell_countdown', 'downsell_product_id', 'downsell_discount', 'downsell_countdown' ) ) );
 	ksort( $config );
 	$context = hash( 'sha256', wp_json_encode( array( $cart, $config ) ) );
 	if ( WC()->session->get( 'crobuddy_offer_context' ) !== $context ) {
@@ -1130,6 +1216,54 @@ function crobuddy_sync_offer_session( array $settings ): void {
 	}
 }
 
+/** Limit funnel-specific offers to the cart run that selected them. */
+function crobuddy_effective_offer_settings(): array {
+	$settings = crobuddy_settings();
+	$run = \CROBuddy\Funnels::active();
+	$requested = crobuddy_requested_funnel_run();
+	if ( $requested && ( ! $run || $requested !== $run['run_key'] ) ) {
+		$settings['offer_funnel'] = 0;
+		return $settings;
+	}
+	if ( ! $run ) {
+		if ( \CROBuddy\Funnels::has_funnel_cart() ) {
+			$settings['offer_funnel'] = 0;
+			return $settings;
+		}
+		if ( ! empty( $settings['offer_funnel'] ) && 'manual' !== $settings['offer_source'] &&
+			in_array( $settings['offer_placement'], array( 'cart_inline', 'mini_cart' ), true ) && WC()->cart ) {
+			$basket = array();
+			foreach ( WC()->cart->get_cart() as $item ) {
+				if ( empty( $item['crobuddy_offer_step'] ) && empty( $item['crobuddy_checkout_upsell'] ) ) {
+					$basket[] = (int) $item['product_id'];
+				}
+			}
+			$offer = crobuddy_select_offer( $basket, $settings );
+			$settings['upsell_product_id'] = $offer['id'];
+			if ( ! $offer['id'] ) {
+				$settings['offer_funnel'] = 0;
+			} elseif ( $offer['id'] === (int) $settings['downsell_product_id'] ) {
+				$settings['downsell_product_id'] = 0;
+			}
+		}
+		return $settings;
+	}
+	$definition = \CROBuddy\Funnels::definition( $run['funnel_id'] );
+	$valid = $definition && 'published' === $definition['status'] && (int) $definition['revision'] === (int) $run['revision'];
+	if ( $valid ) {
+		$definition = array_replace( $definition, \CROBuddy\Experiments::offer_variant( $run ) );
+	}
+	$settings['offer_placement'] = 'pre_checkout';
+	$settings['offer_funnel'] = $valid && ! is_wc_endpoint_url( 'order-received' ) && ! empty( $definition['upsell_product_id'] );
+	$settings['funnel_run'] = $run['run_key'];
+	foreach ( array( 'upsell', 'downsell' ) as $step ) {
+		$settings[ $step . '_product_id' ] = $valid ? (int) ( $definition[ $step . '_product_id' ] ?? 0 ) : 0;
+		$settings[ $step . '_discount' ] = $valid ? max( 0, min( 100, (int) ( $definition[ $step . '_discount' ] ?? 0 ) ) ) : 0;
+		$settings[ $step . '_countdown' ] = 0;
+	}
+	return $settings;
+}
+
 /**
  * Intercept checkout and process offer-page decisions.
  */
@@ -1138,13 +1272,22 @@ function crobuddy_handle_offer_funnel(): void {
 		return;
 	}
 
-	$settings = crobuddy_settings();
+	$settings = crobuddy_effective_offer_settings();
+	$requested = crobuddy_requested_funnel_run();
+	if ( $requested || crobuddy_is_offer_page() ) {
+		nocache_headers();
+	}
 	if ( empty( $settings['offer_funnel'] ) ) {
+		if ( $requested && crobuddy_is_offer_page() ) {
+			wp_safe_redirect( crobuddy_campaign_checkout_url( $requested ) );
+			exit;
+		}
 		return;
 	}
+	$run = $settings['funnel_run'] ?? '';
 
 	$placement = (string) $settings['offer_placement'];
-	if ( in_array( $placement, array( 'pre_checkout', 'checkout_inline' ), true ) && ( crobuddy_is_active_checkout() || crobuddy_is_offer_page() ) ) {
+	if ( ( 'cart_inline' === $placement && is_cart() ) || ( in_array( $placement, array( 'pre_checkout', 'checkout_inline' ), true ) && ( crobuddy_is_active_checkout() || crobuddy_is_offer_page() ) ) ) {
 		crobuddy_sync_offer_session( $settings );
 	}
 	if ( 'pre_checkout' === $placement && is_checkout() && ! is_wc_endpoint_url( 'order-received' ) && ! is_checkout_pay_page() && ! WC()->cart->is_empty() ) {
@@ -1152,11 +1295,11 @@ function crobuddy_handle_offer_funnel(): void {
 			return;
 		}
 		if ( crobuddy_offer_product( 'upsell', $settings ) ) {
-			wp_safe_redirect( crobuddy_offer_url( 'upsell' ) );
+			wp_safe_redirect( crobuddy_offer_url( 'upsell', 'pre_checkout', null, $run ) );
 			exit;
 		}
 		if ( crobuddy_offer_product( 'downsell', $settings ) ) {
-			wp_safe_redirect( crobuddy_offer_url( 'downsell' ) );
+			wp_safe_redirect( crobuddy_offer_url( 'downsell', 'pre_checkout', null, $run ) );
 			exit;
 		}
 		WC()->session->set( 'crobuddy_offer_funnel_complete', 1 );
@@ -1165,7 +1308,7 @@ function crobuddy_handle_offer_funnel(): void {
 
 	if ( 'post_purchase' === $placement && is_wc_endpoint_url( 'order-received' ) ) {
 		$order = crobuddy_post_purchase_source_order();
-		if ( ! $order || $order->get_meta( '_crobuddy_post_purchase_parent_order' ) || (int) WC()->session->get( 'crobuddy_post_purchase_offered_order' ) === $order->get_id() ) {
+		if ( ! $order || crobuddy_order_has_custom_funnel( $order ) || $order->get_meta( '_crobuddy_post_purchase_parent_order' ) || (int) WC()->session->get( 'crobuddy_post_purchase_offered_order' ) === $order->get_id() ) {
 			return;
 		}
 		WC()->session->set( 'crobuddy_post_purchase_offered_order', $order->get_id() );
@@ -1190,7 +1333,7 @@ function crobuddy_handle_offer_funnel(): void {
 		wp_safe_redirect( wc_get_page_permalink( 'shop' ) );
 		exit;
 	}
-	if ( 'post_purchase' === $context && 'post_purchase' !== $placement ) {
+	if ( 'post_purchase' === $context && ( 'post_purchase' !== $placement || crobuddy_order_has_custom_funnel( $source_order ) ) ) {
 		wp_safe_redirect( $source_order->get_checkout_order_received_url() );
 		exit;
 	}
@@ -1224,7 +1367,7 @@ function crobuddy_handle_offer_funnel(): void {
 	if ( 'POST' === strtoupper( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ?? 'GET' ) ) ) ) {
 		$nonce  = sanitize_text_field( wp_unslash( $_POST['crobuddy_offer_nonce'] ?? '' ) );
 		$action = sanitize_key( wp_unslash( $_POST['crobuddy_offer_action'] ?? '' ) );
-		if ( ! wp_verify_nonce( $nonce, 'crobuddy_offer_' . $step ) ) {
+		if ( ! wp_verify_nonce( $nonce, crobuddy_offer_decision_nonce_action( $step, $product, $run ) ) ) {
 			wp_die(
 				esc_html__( 'This offer decision expired. Please return to checkout and try again.', 'cro-buddy' ),
 				esc_html__( 'Offer session expired', 'cro-buddy' ),
@@ -1232,6 +1375,10 @@ function crobuddy_handle_offer_funnel(): void {
 			);
 		}
 		if ( 'accept' === $action && ( ! $expiry || time() < $expiry ) ) {
+			if ( ! apply_filters( 'woocommerce_add_to_cart_validation', true, $product->get_id(), 1 ) ) {
+				wp_safe_redirect( 'post_purchase' === $context ? $source_order->get_checkout_order_received_url() : crobuddy_campaign_checkout_url( $run ) );
+				exit;
+			}
 			$original_price = (float) $product->get_price();
 			$added          = WC()->cart->add_to_cart(
 				$product->get_id(),
@@ -1246,8 +1393,9 @@ function crobuddy_handle_offer_funnel(): void {
 				)
 			);
 			if ( $added ) {
+				crobuddy_measure_offer_step( $context, $step, $product, 'accepted', $source_order ? $source_order->get_id() : 0 );
 				WC()->cart->calculate_totals();
-				crobuddy_finish_offer_funnel( $context, $source_order );
+				crobuddy_finish_offer_funnel( $context, $source_order, $settings['funnel_run'] ?? '' );
 			}
 			wc_add_notice( __( 'The offer product could not be added. Please try again or continue without it.', 'cro-buddy' ), 'error' );
 		} else {
@@ -1256,6 +1404,8 @@ function crobuddy_handle_offer_funnel(): void {
 	}
 
 	$GLOBALS['crobuddy_offer_context'] = array(
+		'source_order_id' => $source_order ? $source_order->get_id() : 0,
+		'run'              => $run,
 		'step'             => $step,
 		'product'          => $product,
 		'discount'         => $discount,
@@ -1299,11 +1449,14 @@ function crobuddy_inline_offer_step( array $settings ): string {
 /**
  * Render the passive offer card that is moved before Place Order.
  */
-function crobuddy_render_inline_offer(): void {
-	$settings = crobuddy_settings();
-	if ( empty( $settings['offer_funnel'] ) || 'checkout_inline' !== $settings['offer_placement'] || ! is_checkout() || is_wc_endpoint_url( 'order-received' ) || ! WC()->cart || WC()->cart->is_empty() ) {
+function crobuddy_render_inline_offer( bool $mini = false ): void {
+	$settings = crobuddy_effective_offer_settings();
+	$placement = $settings['offer_placement'];
+	$on_surface = $mini ? 'mini_cart' === $placement : ( ( 'cart_inline' === $placement && is_cart() ) || ( 'checkout_inline' === $placement && crobuddy_is_active_checkout() ) );
+	if ( empty( $settings['offer_funnel'] ) || ! $on_surface || ! WC()->session || ! WC()->cart || WC()->cart->is_empty() ) {
 		return;
 	}
+	crobuddy_sync_offer_session( $settings );
 	$step = crobuddy_inline_offer_step( $settings );
 	if ( ! $step ) {
 		return;
@@ -1315,18 +1468,19 @@ function crobuddy_render_inline_offer(): void {
 		WC()->session->set( 'crobuddy_inline_offer_stage', 'upsell' === $step ? 'downsell' : 'resolved' );
 		return;
 	}
+	crobuddy_measure_offer_step( $placement, $step, $product, 'served' );
 	?>
-	<aside class="crobuddy-inline-offer" aria-labelledby="crobuddy-inline-offer-title">
+	<aside class="<?php echo esc_attr( 'cart_inline' === $placement ? 'crobuddy-inline-offer crobuddy-cart-offer' : 'crobuddy-inline-offer' ); ?>" aria-labelledby="crobuddy-inline-offer-title">
 		<?php echo wp_kses_post( $product->get_image( 'woocommerce_thumbnail', array( 'loading' => 'lazy' ) ) ); ?>
 		<div class="crobuddy-inline-offer-copy">
-			<span><?php echo esc_html( 'downsell' === $step ? __( 'One last option', 'cro-buddy' ) : __( 'Optional checkout offer', 'cro-buddy' ) ); ?></span>
+			<span><?php echo esc_html( 'downsell' === $step ? __( 'One last option', 'cro-buddy' ) : __( 'Optional offer', 'cro-buddy' ) ); ?></span>
 			<h3 id="crobuddy-inline-offer-title"><?php echo esc_html( $product->get_name() ); ?></h3>
-			<p><?php echo wp_kses_post( wc_price( (float) $product->get_price() * ( 1 - ( $discount / 100 ) ) ) ); ?> <del><?php echo wp_kses_post( wc_price( (float) $product->get_price() ) ); ?></del> · <?php echo esc_html( sprintf( /* translators: %d: discount percentage. */ __( '%d%% off', 'cro-buddy' ), $discount ) ); ?></p>
+			<p><?php echo wp_kses_post( wc_price( (float) $product->get_price() * ( 1 - ( $discount / 100 ) ) ) ); ?> <?php if ( $discount > 0 ) : ?><del><?php echo wp_kses_post( wc_price( (float) $product->get_price() ) ); ?></del> · <?php echo esc_html( sprintf( /* translators: %d: discount percentage. */ __( '%d%% off', 'cro-buddy' ), $discount ) ); ?><?php endif; ?></p>
 			<?php if ( $expiry ) : ?><p class="crobuddy-offer-timer" data-offer-expiry="<?php echo esc_attr( (string) ( $expiry * 1000 ) ); ?>"><span><?php esc_html_e( 'Offer ends in', 'cro-buddy' ); ?></span> <strong data-offer-countdown role="timer"></strong></p><?php endif; ?>
 			<form class="crobuddy-offer-actions" method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 				<input type="hidden" name="action" value="crobuddy_inline_offer_decision">
 				<input type="hidden" name="crobuddy_offer_step" value="<?php echo esc_attr( $step ); ?>">
-				<?php wp_nonce_field( 'crobuddy_inline_offer_' . $step, 'crobuddy_offer_nonce' ); ?>
+				<?php wp_nonce_field( crobuddy_inline_offer_nonce_action( $step ), 'crobuddy_offer_nonce' ); ?>
 				<button class="crobuddy-offer-accept wp-element-button" type="submit" name="crobuddy_offer_action" value="accept"><?php esc_html_e( 'Add this offer', 'cro-buddy' ); ?></button>
 				<button class="crobuddy-offer-reject wp-element-button" type="submit" name="crobuddy_offer_action" value="reject"><?php esc_html_e( 'No thanks', 'cro-buddy' ); ?></button>
 			</form>
@@ -1335,43 +1489,93 @@ function crobuddy_render_inline_offer(): void {
 	<?php
 }
 
-/**
- * Process an inline offer decision and return to checkout.
- */
-function crobuddy_handle_inline_offer_decision(): void {
-	if ( ! class_exists( 'WooCommerce' ) ) {
-		wp_safe_redirect( home_url( '/' ) );
-		exit;
+/** Bind decisions to a WooCommerce session, cart and offer configuration. */
+function crobuddy_inline_offer_nonce_action( string $step ): string {
+	return 'crobuddy_inline_offer_' . $step . WC()->session->get_customer_id() . WC()->session->get( 'crobuddy_offer_context' );
+}
+
+/** Process a decision from a classic form or the block mini-cart Store API. */
+function crobuddy_apply_inline_offer( array $settings, string $step, string $action, string $nonce ): bool {
+	$placement = $settings['offer_placement'];
+	if ( empty( $settings['offer_funnel'] ) || ! WC()->session || ! WC()->cart || WC()->cart->is_empty() ||
+		! in_array( $action, array( 'accept', 'reject' ), true ) || ! in_array( $step, array( 'upsell', 'downsell' ), true ) ) {
+		return false;
 	}
+	crobuddy_sync_offer_session( $settings );
+	if ( ! wp_verify_nonce( $nonce, crobuddy_inline_offer_nonce_action( $step ) ) || $step !== crobuddy_inline_offer_step( $settings ) ) {
+		return false;
+	}
+	$product = crobuddy_offer_product( $step, $settings );
+	if ( ! $product ) {
+		return false;
+	}
+	$expiry = crobuddy_offer_expiry( $step, $product, absint( $settings[ $step . '_countdown' ] ) );
+	if ( 'accept' === $action ) {
+		if ( ( $expiry && time() >= $expiry ) || ! apply_filters( 'woocommerce_add_to_cart_validation', true, $product->get_id(), 1 ) ) {
+			return false;
+		}
+		$discount = max( 0, min( 100, absint( $settings[ $step . '_discount' ] ) ) );
+		$added = WC()->cart->add_to_cart( $product->get_id(), 1, 0, array(), array(
+			'crobuddy_offer_step' => $step,
+			'crobuddy_offer_context' => $placement,
+			'crobuddy_offer_discount' => $discount,
+			'crobuddy_offer_original_price' => (float) $product->get_price(),
+		) );
+		if ( ! $added ) {
+			return false;
+		}
+		crobuddy_measure_offer_step( $placement, $step, $product, 'accepted' );
+	}
+	$next = 'reject' === $action && 'upsell' === $step && crobuddy_offer_product( 'downsell', $settings ) ? 'downsell' : 'resolved';
+	WC()->session->set( 'crobuddy_inline_offer_stage', $next );
+	WC()->session->__unset( 'crobuddy_offer_expiry_' . $step );
+	WC()->cart->calculate_totals();
+	return true;
+}
+
+/** Handle native cart and checkout form submissions. */
+function crobuddy_handle_inline_offer_decision(): void {
 	if ( null === WC()->cart ) {
 		wc_load_cart();
 	}
-	$settings = crobuddy_settings();
-	$step     = sanitize_key( wp_unslash( $_POST['crobuddy_offer_step'] ?? '' ) );
-	$action   = sanitize_key( wp_unslash( $_POST['crobuddy_offer_action'] ?? '' ) );
-	$nonce    = sanitize_text_field( wp_unslash( $_POST['crobuddy_offer_nonce'] ?? '' ) );
-	if ( empty( $settings['offer_funnel'] ) || 'checkout_inline' !== $settings['offer_placement'] || ! in_array( $step, array( 'upsell', 'downsell' ), true ) || ! wp_verify_nonce( $nonce, 'crobuddy_inline_offer_' . $step ) ) {
-		wp_safe_redirect( wc_get_checkout_url() );
-		exit;
+	$settings = crobuddy_effective_offer_settings();
+	$placement = $settings['offer_placement'];
+	if ( 'POST' === ( $_SERVER['REQUEST_METHOD'] ?? '' ) && in_array( $placement, array( 'checkout_inline', 'cart_inline' ), true ) ) {
+		$step = sanitize_key( wp_unslash( $_POST['crobuddy_offer_step'] ?? '' ) );
+		$action = sanitize_key( wp_unslash( $_POST['crobuddy_offer_action'] ?? '' ) );
+		$nonce = sanitize_text_field( wp_unslash( $_POST['crobuddy_offer_nonce'] ?? '' ) );
+		crobuddy_apply_inline_offer( $settings, $step, $action, $nonce );
 	}
-	$product = crobuddy_offer_product( $step, $settings );
-	$expiry  = $product ? crobuddy_offer_expiry( $step, $product, absint( $settings[ $step . '_countdown' ] ) ) : 0;
-	if ( 'accept' === $action && $product && ( ! $expiry || time() < $expiry ) ) {
-		$discount = max( 0, min( 100, absint( $settings[ $step . '_discount' ] ) ) );
-		$added    = WC()->cart->add_to_cart( $product->get_id(), 1, 0, array(), array( 'crobuddy_offer_step' => $step, 'crobuddy_offer_context' => 'checkout_inline', 'crobuddy_offer_discount' => $discount, 'crobuddy_offer_original_price' => (float) $product->get_price() ) );
-		if ( $added ) {
-			WC()->session->set( 'crobuddy_inline_offer_stage', 'resolved' );
-			WC()->cart->calculate_totals();
-		}
-	} else {
-		WC()->session->set( 'crobuddy_inline_offer_stage', 'upsell' === $step && crobuddy_offer_product( 'downsell', $settings ) ? 'downsell' : 'resolved' );
-	}
-	WC()->session->__unset( 'crobuddy_offer_expiry_' . $step );
-	wp_safe_redirect( wc_get_checkout_url() );
+	wp_safe_redirect( 'cart_inline' === $placement ? wc_get_cart_url() : wc_get_checkout_url() );
 	exit;
 }
 add_action( 'admin_post_crobuddy_inline_offer_decision', 'crobuddy_handle_inline_offer_decision' );
 add_action( 'admin_post_nopriv_crobuddy_inline_offer_decision', 'crobuddy_handle_inline_offer_decision' );
+
+/** Load session-specific preview markup outside the cacheable storefront page. */
+function crobuddy_mini_offer_preview(): void {
+	nocache_headers();
+	ob_start();
+	crobuddy_render_inline_offer( true );
+	wp_send_json_success( array( 'html' => ob_get_clean() ) );
+}
+add_action( 'wc_ajax_crobuddy_mini_offer', 'crobuddy_mini_offer_preview' );
+
+/** Use WooCommerce's cart response to refresh drawer items and totals. */
+function crobuddy_mini_offer_update( $data ): void {
+	$settings = crobuddy_effective_offer_settings();
+	$read = static function ( string $key ) use ( $data ): string {
+		return is_array( $data ) && isset( $data[ $key ] ) && is_string( $data[ $key ] ) ? sanitize_text_field( $data[ $key ] ) : '';
+	};
+	if ( 'mini_cart' !== $settings['offer_placement'] || ! crobuddy_apply_inline_offer( $settings, $read( 'step' ), $read( 'decision' ), $read( 'nonce' ) ) ) {
+		throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException( 'crobuddy_offer_changed', esc_html__( 'This offer is no longer available. Refresh the mini-cart.', 'cro-buddy' ), 409 );
+	}
+}
+
+function crobuddy_register_mini_offer(): void {
+	woocommerce_store_api_register_update_callback( array( 'namespace' => 'crobuddy-mini-offer', 'callback' => 'crobuddy_mini_offer_update' ) );
+}
+add_action( 'woocommerce_blocks_loaded', 'crobuddy_register_mini_offer' );
 
 /**
  * Mark a post-purchase offer checkout as a separate follow-up order.
@@ -1379,12 +1583,21 @@ add_action( 'admin_post_nopriv_crobuddy_inline_offer_decision', 'crobuddy_handle
  * @param WC_Order $order New order.
  */
 function crobuddy_mark_post_purchase_order( WC_Order $order ): void {
-	if ( WC()->session && WC()->session->get( 'crobuddy_post_purchase_parent_order' ) ) {
-		$order->update_meta_data( '_crobuddy_post_purchase_parent_order', absint( WC()->session->get( 'crobuddy_post_purchase_parent_order' ) ) );
-		WC()->session->__unset( 'crobuddy_post_purchase_parent_order' );
+	if ( ! WC()->session || ! WC()->cart ) {
+		return;
 	}
+	$parent = absint( WC()->session->get( 'crobuddy_post_purchase_parent_order' ) );
+	foreach ( WC()->cart->get_cart() as $line ) {
+		if ( $parent && 'post_purchase' === ( $line['crobuddy_offer_context'] ?? '' ) ) {
+			$order->update_meta_data( '_crobuddy_post_purchase_parent_order', $parent );
+			return;
+		}
+	}
+	// A Blocks draft can be updated repeatedly before the shopper pays.
+	$order->delete_meta_data( '_crobuddy_post_purchase_parent_order' );
 }
 add_action( 'woocommerce_checkout_create_order', 'crobuddy_mark_post_purchase_order' );
+add_action( 'woocommerce_store_api_checkout_update_order_from_request', 'crobuddy_mark_post_purchase_order' );
 
 /**
  * Apply a configured funnel discount to its session-scoped cart item.
@@ -1414,7 +1627,7 @@ add_action( 'woocommerce_before_calculate_totals', 'crobuddy_apply_offer_prices'
  * @return array<int, array<string, string>>
  */
 function crobuddy_offer_item_data( array $data, array $cart_item ): array {
-	if ( isset( $cart_item['crobuddy_offer_discount'] ) ) {
+	if ( (int) ( $cart_item['crobuddy_offer_discount'] ?? 0 ) > 0 ) {
 		$data[] = array(
 			'key'   => __( 'Exclusive offer', 'cro-buddy' ),
 			'value' => sprintf( /* translators: %d: discount percentage. */ __( '%d%% off', 'cro-buddy' ), (int) $cart_item['crobuddy_offer_discount'] ),
@@ -1432,7 +1645,7 @@ add_filter( 'woocommerce_get_item_data', 'crobuddy_offer_item_data', 10, 2 );
  * @param array<string, mixed>  $values        Cart item values.
  */
 function crobuddy_offer_order_item_meta( WC_Order_Item_Product $item, string $cart_item_key, array $values ): void {
-	if ( isset( $values['crobuddy_offer_discount'] ) ) {
+	if ( (int) ( $values['crobuddy_offer_discount'] ?? 0 ) > 0 ) {
 		$item->add_meta_data( __( 'Exclusive offer', 'cro-buddy' ), sprintf( /* translators: %d: discount percentage. */ __( '%d%% off', 'cro-buddy' ), (int) $values['crobuddy_offer_discount'] ), true );
 	}
 }
@@ -1655,7 +1868,8 @@ function crobuddy_wishlist_page_id(): int {
 
 /** Recognize a page containing the CRO Buddy wishlist. */
 function crobuddy_has_wishlist_shortcode( string $content ): bool {
-	return has_shortcode( $content, 'crobuddy_wishlist' );
+	return has_shortcode( $content, 'crobuddy_wishlist' ) ||
+		( ! function_exists( 'pot_settings' ) && ( has_shortcode( $content, 'convertsell_wishlist' ) || has_shortcode( $content, 'purple_optimize_wishlist' ) ) );
 }
 
 /** Return the real published wishlist destination without assuming its slug. */

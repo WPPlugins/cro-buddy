@@ -85,6 +85,14 @@ function crobuddy_sanitize_checkout_settings( $input ): array {
 			'description' => sanitize_textarea_field( is_string( $row['description'] ?? null ) ? $row['description'] : '' ),
 		);
 	}
+	$scope = $input['_section'] ?? '';
+	$current = crobuddy_checkout_settings();
+	if ( 'offers' === $scope ) {
+		$output['content_enabled'] = $current['content_enabled'];
+	} elseif ( 'checkout' === $scope ) {
+		$output['upsells_enabled'] = $current['upsells_enabled'];
+		$output['upsells'] = $current['upsells'];
+	}
 	return $output;
 }
 
@@ -108,17 +116,26 @@ add_filter( 'option_page_capability_crobuddy_checkout_settings_group', function 
  * @since 0.8.0
  * @return void
  */
-function crobuddy_render_checkout_settings(): void {
+function crobuddy_render_checkout_settings( string $section ): void {
 	if ( ! current_user_can( 'manage_woocommerce' ) || ! function_exists( 'wc_get_product' ) ) {
 		return;
 	}
 	$settings = crobuddy_checkout_settings();
+	$is_offers = 'offers' === $section;
 	?>
 	<form method="post" action="options.php" id="crobuddy-checkout-settings">
 		<?php settings_fields( 'crobuddy_checkout_settings_group' ); ?>
-		<h2><?php esc_html_e( 'Checkout add-ons and helpful content', 'cro-buddy' ); ?></h2>
-		<p><?php esc_html_e( 'Optional add-ons appear above Place order. Helpful content appears below the order summary. These settings are independent of the upsell/downsell funnel.', 'cro-buddy' ); ?></p>
+		<input type="hidden" name="crobuddy_checkout_settings[_section]" value="<?php echo esc_attr( $section ); ?>">
+		<h3><?php echo esc_html( $is_offers ? __( 'Checkout add-ons', 'cro-buddy' ) : __( 'Add content that helps shoppers check out', 'cro-buddy' ) ); ?></h3>
+		<?php if ( $is_offers ) : ?>
+			<p><?php esc_html_e( 'Offer optional products above Place order. Shoppers choose what to add.', 'cro-buddy' ); ?></p>
+		<?php else : ?>
+			<p class="crobuddy-checkout-caption">
+				<?php esc_html_e( 'Use the block editor to add custom content below the order summary. Add customer reviews, a trust badge or an accurate secure checkout message. Reassure shoppers about delivery or returns, or share a support phone number or email in case they get stuck.', 'cro-buddy' ); ?>
+			</p>
+		<?php endif; ?>
 		<table class="form-table" role="presentation">
+			<?php if ( $is_offers ) : ?>
 			<tr><th scope="row"><?php esc_html_e( 'Checkout add-ons', 'cro-buddy' ); ?></th><td><label><input type="checkbox" name="crobuddy_checkout_settings[upsells_enabled]" value="1" <?php checked( $settings['upsells_enabled'] ); ?>> <?php esc_html_e( 'Enable optional checkout add-ons', 'cro-buddy' ); ?></label>
 			<p class="description"><?php esc_html_e( 'Choose up to four published, visible, in-stock simple products. Images and prices come from the catalog, including real sale prices. Nothing is preselected.', 'cro-buddy' ); ?></p></td></tr>
 			<?php for ( $index = 0; $index < 4; ++$index ) :
@@ -140,20 +157,23 @@ function crobuddy_render_checkout_settings(): void {
 				<p class="description"><?php esc_html_e( 'Leave copy blank to use the product name and short description. Clear the product to remove this add-on.', 'cro-buddy' ); ?></p>
 			</td></tr>
 			<?php endfor; ?>
-			<tr><th scope="row"><?php esc_html_e( 'Helpful checkout content', 'cro-buddy' ); ?></th><td><label><input type="checkbox" name="crobuddy_checkout_settings[content_enabled]" value="1" <?php checked( $settings['content_enabled'] ); ?>> <?php esc_html_e( 'Show text and images below the order summary', 'cro-buddy' ); ?></label>
-			<p class="description"><?php esc_html_e( 'Use the WordPress block editor for text, images and the reviews Shortcode block. Generate a review shortcode under Social proof, then paste it into a Shortcode block here. Save settings before opening the editor; publish content changes.', 'cro-buddy' ); ?></p>
+			<?php else : ?>
+			<tr><th scope="row"><?php esc_html_e( 'Custom checkout content', 'cro-buddy' ); ?></th><td><label><input type="checkbox" name="crobuddy_checkout_settings[content_enabled]" value="1" <?php checked( $settings['content_enabled'] ); ?>> <?php esc_html_e( 'Show published content at checkout', 'cro-buddy' ); ?></label>
+			<p class="description"><a href="<?php echo esc_url( crobuddy_section_url( 'privacy' ) . '#crobuddy-reviews-configurator' ); ?>"><?php esc_html_e( 'Generate a review shortcode in Social proof.', 'cro-buddy' ); ?></a> <?php esc_html_e( 'Paste it into a Shortcode block in the editor.', 'cro-buddy' ); ?></p>
+			<p class="description"><?php esc_html_e( 'Save settings to enable the section, then publish your edits in the block editor.', 'cro-buddy' ); ?></p>
 			<p><a class="button" id="crobuddy-edit-checkout-content" href="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=crobuddy_edit_checkout_content' ), 'crobuddy_edit_checkout_content' ) ); ?>"><?php esc_html_e( 'Open block editor', 'cro-buddy' ); ?></a></p>
 			<?php if ( trim( crobuddy_checkout_content_source() ) && ! has_blocks( crobuddy_checkout_content_source() ) ) : ?>
 			<p class="description"><?php esc_html_e( 'Existing rich text is preserved in a Classic block. Select Convert to blocks to make each part editable.', 'cro-buddy' ); ?></p>
 			<?php endif; ?>
 			<p class="description"><?php esc_html_e( 'Only published content appears at checkout. Use accurate claims; scripts, forms, and embedded checkout blocks are not supported.', 'cro-buddy' ); ?></p>
 			</td></tr>
+			<?php endif; ?>
 		</table>
-		<?php submit_button( __( 'Save checkout features', 'cro-buddy' ) ); ?>
+		<?php submit_button( $is_offers ? __( 'Save checkout add-ons', 'cro-buddy' ) : __( 'Save checkout content', 'cro-buddy' ) ); ?>
 	</form>
 	<?php
 }
-// Rendered explicitly in the Cart & checkout workspace section.
+// Rendered by the Offers and Cart & checkout workspace sections.
 
 /**
  * Find all cart lines for a product, without touching unrelated cart items.
@@ -183,7 +203,7 @@ function crobuddy_checkout_cart_data(): array {
 	if ( $settings['content_enabled'] ) {
 		$result['content'] = crobuddy_checkout_content_html();
 	}
-	if ( ! $settings['upsells_enabled'] ) {
+	if ( ! $settings['upsells_enabled'] || \CROBuddy\Funnels::has_funnel_cart() || crobuddy_requested_funnel_run() ) {
 		return $result;
 	}
 	foreach ( $settings['upsells'] as $row ) {
@@ -263,7 +283,7 @@ function crobuddy_update_checkout_upsell( $data ): void {
 		}
 		return;
 	}
-	if ( ! $settings['upsells_enabled'] || ! in_array( $id, array_column( $settings['upsells'], 'product_id' ), true ) ) {
+	if ( ! $settings['upsells_enabled'] || \CROBuddy\Funnels::has_funnel_cart() || ! in_array( $id, array_column( $settings['upsells'], 'product_id' ), true ) ) {
 		throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException( 'crobuddy_unavailable_addon', esc_html__( 'This checkout add-on is no longer available.', 'cro-buddy' ), 400 );
 	}
 	if ( $lines ) {
@@ -406,7 +426,7 @@ function crobuddy_insert_checkout_extras( string $html, array $block ): string {
 		return $html;
 	}
 	$settings = crobuddy_checkout_settings();
-	if ( 'woocommerce/checkout-actions-block' === $block['blockName'] && $settings['upsells_enabled'] ) {
+	if ( 'woocommerce/checkout-actions-block' === $block['blockName'] && $settings['upsells_enabled'] && ! \CROBuddy\Funnels::has_funnel_cart() && ! crobuddy_requested_funnel_run() ) {
 		return render_block( array( 'blockName' => 'crobuddy/checkout-upsells', 'attrs' => array(), 'innerBlocks' => array(), 'innerHTML' => '', 'innerContent' => array() ) ) . $html;
 	}
 	if ( 'woocommerce/checkout-order-summary-block' === $block['blockName'] && $settings['content_enabled'] && trim( crobuddy_checkout_content_source() ) ) {

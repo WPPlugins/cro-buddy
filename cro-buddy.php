@@ -1,8 +1,8 @@
 <?php
 /**
  * Plugin Name: CRO Buddy for WooCommerce
- * Description: Add product guidance, wishlists, checkout add-ons, and optional upsells to your WooCommerce store.
- * Version: 0.12.5
+ * Description: Check your WooCommerce store for conversion opportunities, build funnels, run A/B tests, and track orders and revenue by variant.
+ * Version: 0.13.0
  * Requires at least: 7.1
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
@@ -18,7 +18,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CROBUDDY_VERSION', '0.12.5' );
+define( 'CROBUDDY_VERSION', '0.13.0' );
 define( 'CROBUDDY_FILE', __FILE__ );
 define( 'CROBUDDY_PATH', plugin_dir_path( __FILE__ ) );
 define( 'CROBUDDY_URL', plugin_dir_url( __FILE__ ) );
@@ -62,3 +62,5 @@ function crobuddy_activate(): void {
 	crobuddy_activate_runtime();
 }
 register_activation_hook( __FILE__, 'crobuddy_activate' );
+
+require_once __DIR__ . '/modules/insights/bootstrap.php';

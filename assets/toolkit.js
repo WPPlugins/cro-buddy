@@ -179,7 +179,7 @@
 		};
 		if (!update()) return;
 		const interval = window.setInterval(() => {
-			if (!update()) window.clearInterval(interval);
+			if (!timer.isConnected || !update()) window.clearInterval(interval);
 		}, 1000);
 	}
 
@@ -261,7 +261,11 @@
 			let pending = false;
 			const cart = document.querySelector('.wp-block-woocommerce-cart, .wc-block-cart');
 			const actions = document.querySelector('.wc-block-checkout__actions_row');
-			if (inlineOffer) {
+			if (inlineOffer?.classList.contains('crobuddy-cart-offer')) {
+				const cartSurface = cart || document.querySelector('form.woocommerce-cart-form');
+				if (cartSurface && inlineOffer.nextElementSibling !== cartSurface) cartSurface.before(inlineOffer);
+				else if (!cartSurface) pending = true;
+			} else if (inlineOffer) {
 				if (actions && inlineOffer.nextElementSibling !== actions) actions.parentNode.insertBefore(inlineOffer, actions);
 				else if (!actions) pending = true;
 			}
@@ -347,11 +351,11 @@
 		window.setTimeout(show, 1500);
 	}
 
-	function setupOfferCountdown() {
-		const timer = document.querySelector('[data-offer-expiry]');
+	function setupOfferCountdown(root = document) {
+		const timer = root.querySelector('[data-offer-expiry]');
 		if (!timer) return;
 		const output = timer.querySelector('[data-offer-countdown]');
-		const form = document.querySelector('.crobuddy-offer-actions');
+		const form = root.querySelector('.crobuddy-offer-actions');
 		const reject = form?.querySelector('[name="crobuddy_offer_action"][value="reject"]');
 		let submitted = false;
 		const update = () => {
@@ -383,6 +387,90 @@
 		};
 		if (!update()) return;
 		const interval = window.setInterval(() => { if (!update()) window.clearInterval(interval); }, 1000);
+	}
+
+	function setupMiniOffer() {
+		const updateCart = window.wc?.blocksCheckout?.extensionCartUpdate;
+		if (!config.miniOfferUrl || !updateCart) return;
+
+		let activeDrawer;
+		let request = 0;
+		let scheduled = false;
+		const openDrawer = () => Array.from(document.querySelectorAll('.wc-block-mini-cart__drawer')).find(drawer => {
+			const overlay = drawer.parentElement;
+			return drawer.getClientRects().length && (drawer.getAttribute('aria-modal') === 'true' ||
+				(overlay?.classList.contains('wc-block-components-drawer__screen-overlay') &&
+				 overlay.getAttribute('aria-hidden') === 'false'));
+		});
+		const load = async (drawer) => {
+			const sequence = ++request;
+			const items = drawer.querySelector('.wc-block-mini-cart__items');
+			if (!items) return;
+			let view = drawer.querySelector('.crobuddy-mini-offer-slot');
+			if (!view) {
+				view = document.createElement('div');
+				view.className = 'crobuddy-mini-offer-slot';
+				items.append(view);
+			}
+			try {
+				const response = await fetch(config.miniOfferUrl, { credentials: 'same-origin', cache: 'no-store' });
+				if (!response.ok) throw new Error();
+				const result = await response.json();
+				if (sequence !== request || !view.isConnected || openDrawer() !== drawer) return;
+				view.innerHTML = result.success ? result.data.html : '';
+				const form = view.querySelector('form');
+				if (!form) return;
+				form.addEventListener('submit', async event => {
+					event.preventDefault();
+					const decision = event.submitter?.value;
+					if (!['accept', 'reject'].includes(decision) || form.dataset.busy) return;
+					form.dataset.busy = '1';
+					try {
+						const values = new FormData(form);
+						await updateCart({
+							namespace: 'crobuddy-mini-offer',
+							data: { step: values.get('crobuddy_offer_step'), nonce: values.get('crobuddy_offer_nonce'), decision },
+							overwriteDirtyCustomerData: false,
+						});
+						if (openDrawer() === drawer) await load(drawer);
+					} catch (error) {
+						let status = view.querySelector('[role="status"]');
+						if (!status) {
+							status = document.createElement('p');
+							status.setAttribute('role', 'status');
+							view.append(status);
+						}
+						status.textContent = config.offerRetry;
+						delete form.dataset.busy;
+					}
+				});
+				setupOfferCountdown(view);
+			} catch (error) {
+				if (sequence === request) view.replaceChildren();
+			}
+		};
+		const check = () => {
+			scheduled = false;
+			const drawer = openDrawer();
+			if (drawer === activeDrawer && (!drawer || drawer.querySelector('.crobuddy-mini-offer-slot'))) return;
+			activeDrawer = drawer;
+			if (drawer) load(drawer);
+			else ++request;
+		};
+		const schedule = () => {
+			if (!scheduled) {
+				scheduled = true;
+				window.requestAnimationFrame(check);
+			}
+		};
+		new MutationObserver(schedule).observe(document.body, {
+			childList: true, subtree: true, attributes: true, attributeFilter: ['aria-modal', 'aria-hidden']
+		});
+		document.body.addEventListener('wc-blocks_added_to_cart', () => {
+			activeDrawer = null;
+			schedule();
+		});
+		schedule();
 	}
 
 	function setupShippingProgress() {
@@ -457,6 +545,7 @@
 		if (features.checkout) labelCheckoutFields();
 		if (features.recentPurchases) setupRecentPurchases();
 		if (features.offer) setupOfferCountdown();
+		if (features.miniOffer) setupMiniOffer();
 		if (features.cart) setupShippingProgress();
 	});
 })();

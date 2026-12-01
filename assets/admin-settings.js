@@ -1,11 +1,26 @@
 /* global jQuery */
 (function () {
 	'use strict';
+	const navigationSearch = document.getElementById('crobuddy-workspace-search');
+	if (navigationSearch) {
+		navigationSearch.hidden = false;
+		const groups = document.querySelectorAll('.crobuddy-nav-group');
+		navigationSearch.addEventListener('input', () => {
+			const query = navigationSearch.value.trim().toLocaleLowerCase();
+			for (const group of groups) {
+				const links = Array.from(group.querySelectorAll('a'));
+				for (const link of links) link.hidden = !link.textContent.trim().toLocaleLowerCase().includes(query);
+				group.hidden = links.every(link => link.hidden);
+			}
+		});
+	}
+
 	// Warn on unsaved edits in either independently saved form. Offer enable/disable
 	// has its own immediate-save feedback and is intentionally excluded.
 	const forms = document.querySelectorAll('#crobuddy-section-settings, #crobuddy-checkout-settings');
 	const dirty = new Set();
 	for (const form of forms) {
+		form.addEventListener('crobuddy-edits-discarded', () => dirty.delete(form));
 		form.addEventListener('change', (event) => {
 			if (event.target.id !== 'crobuddy-offer-enabled') dirty.add(form);
 		});
@@ -16,13 +31,31 @@
 			queueMicrotask(() => { if (!event.defaultPrevented) dirty.delete(form); });
 		});
 	}
+	const navigationStatus = document.querySelector('[data-crobuddy-navigation-status]');
+	if (navigationStatus) {
+		const links = document.querySelectorAll('[data-crobuddy-section-link]');
+		for (const link of links) {
+			link.addEventListener('click', (event) => {
+				if (dirty.size || event.defaultPrevented || event.button !== 0 || event.metaKey ||
+					event.ctrlKey || event.shiftKey || event.altKey || link.href === window.location.href) return;
+				for (const other of links) other.classList.toggle('is-opening', other === link);
+				navigationStatus.textContent = navigationStatus.dataset.label;
+			});
+		}
+		window.addEventListener('pageshow', () => {
+			for (const link of links) link.classList.remove('is-opening');
+			navigationStatus.textContent = '';
+		});
+	}
 	if (typeof jQuery !== 'undefined' && jQuery.fn.wpColorPicker) {
 		jQuery('.crobuddy-color-picker').each(function () {
 			const input = this;
-			jQuery(input).wpColorPicker({
-				change: () => { if (input.form) dirty.add(input.form); },
-				clear: () => { if (input.form) dirty.add(input.form); },
-			});
+			const notify = () => {
+				if (!input.form) return;
+				dirty.add(input.form);
+				queueMicrotask(() => input.form.dispatchEvent(new Event('crobuddy-color-changed')));
+			};
+			jQuery(input).wpColorPicker({ change: notify, clear: notify });
 		});
 	}
 	// WooCommerce's searchable product control emits jQuery events.
